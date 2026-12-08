@@ -102,7 +102,7 @@ def _generate_table_with_merged_cells() -> tuple[Table, list[list[str]]]:
 
 def test_parse_row() -> None:
     table, gt = _generate_table_with_merged_cells()
-    extractor = object.__new__(WordExtractor)
+    extractor = WordExtractor(file_path=__file__)
     for idx, row in enumerate(table.rows):
         assert extractor._parse_row(row, {}, 3) == gt[idx]
 
@@ -227,8 +227,7 @@ def test_extract_images_from_docx(monkeypatch: pytest.MonkeyPatch) -> None:
     doc.part.rels.add_relationship(RT.IMAGE, "https://example.com/image.png", "rId1", is_external=True)
     doc.part.rels.add_relationship(RT.IMAGE, internal_part, "rId2")
 
-    extractor = object.__new__(WordExtractor)
-    extractor._image_writer = writer
+    extractor = WordExtractor(file_path=__file__, image_writer=writer)
 
     image_map = extractor._extract_images_from_docx(doc)
 
@@ -248,8 +247,7 @@ def test_extract_images_propagates_image_writer_failure() -> None:
     doc.part.rels.add_relationship(RT.IMAGE, _image_part("image2.png", b"second"), "rId2")
 
     writer = _ImageWriter(fail_after=2)
-    extractor = object.__new__(WordExtractor)
-    extractor._image_writer = writer
+    extractor = WordExtractor(file_path=__file__, image_writer=writer)
 
     with pytest.raises(RuntimeError, match="storage failure"):
         extractor._extract_images_from_docx(doc)
@@ -399,38 +397,42 @@ def test_init_expands_home_path_and_invalid_local_path(monkeypatch: pytest.Monke
         WordExtractor("not-a-file")
 
 
-def test_close_removes_temp_file(tmp_path: Path) -> None:
-    extractor = object.__new__(WordExtractor)
-    extractor._closed = False
-    path = tmp_path / "downloaded.docx"
-    path.write_bytes(b"content")
-    extractor.temp_file_path = str(path)
+def _downloaded_extractor(monkeypatch: pytest.MonkeyPatch) -> WordExtractor:
+    """Build an extractor that owns a downloaded temp file, via the real constructor."""
+    response = Response(200, content=b"content")
+    monkeypatch.setattr(we.remote_fetcher, "make_request", lambda *args, **kwargs: response)
+    return WordExtractor("https://example.com/downloaded.docx")
+
+
+def test_close_removes_temp_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    extractor = _downloaded_extractor(monkeypatch)
+    path = Path(extractor.file_path)
+    assert path.exists()
 
     extractor.close()
 
     assert not path.exists()
 
 
-def test_close_is_idempotent(tmp_path: Path) -> None:
-    extractor = object.__new__(WordExtractor)
-    extractor._closed = False
-    path = tmp_path / "downloaded.docx"
-    path.write_bytes(b"content")
-    extractor.temp_file_path = str(path)
+def test_close_is_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
+    extractor = _downloaded_extractor(monkeypatch)
+    path = Path(extractor.file_path)
 
     extractor.close()
     assert not path.exists()
 
     path.write_bytes(b"replacement")
-    extractor.close()
+    try:
+        extractor.close()
 
-    assert path.read_bytes() == b"replacement"
+        assert path.read_bytes() == b"replacement"
+    finally:
+        path.unlink(missing_ok=True)
 
 
-def test_close_tolerates_missing_temp_file(tmp_path: Path) -> None:
-    extractor = object.__new__(WordExtractor)
-    extractor._closed = False
-    extractor.temp_file_path = str(tmp_path / "missing.docx")
+def test_close_tolerates_missing_temp_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    extractor = _downloaded_extractor(monkeypatch)
+    Path(extractor.file_path).unlink()
 
     extractor.close()
 
@@ -482,9 +484,8 @@ def test_extract_images_handles_invalid_external_cases(monkeypatch: pytest.Monke
 
     monkeypatch.setattr(we.remote_fetcher, "make_request", fake_make_request)
 
-    extractor = object.__new__(WordExtractor)
     writer = _ImageWriter()
-    extractor._image_writer = writer
+    extractor = WordExtractor(file_path=__file__, image_writer=writer)
 
     result = extractor._extract_images_from_docx(doc)
 
@@ -514,7 +515,7 @@ def test_extract_images_accepts_content_type_with_parameters(monkeypatch: pytest
 
 
 def test_table_to_markdown_and_parse_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
-    extractor = object.__new__(WordExtractor)
+    extractor = WordExtractor(file_path=__file__)
 
     doc = Document()
     table = doc.add_table(rows=2, cols=2)
@@ -562,8 +563,7 @@ def test_parse_docx_reads_real_paragraph_table_order(monkeypatch: pytest.MonkeyP
         doc.save(tmp.name)
         tmp_path = tmp.name
 
-    extractor = object.__new__(WordExtractor)
-    extractor._image_writer = _ImageWriter()
+    extractor = WordExtractor(file_path=__file__, image_writer=_ImageWriter())
     monkeypatch.setattr(extractor, "_extract_images_from_docx", lambda doc: {})
 
     try:
@@ -578,8 +578,7 @@ def test_parse_docx_reads_real_paragraph_table_order(monkeypatch: pytest.MonkeyP
 def test_parse_docx_covers_drawing_shapes_hyperlink_error_and_table_branch(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    extractor = object.__new__(WordExtractor)
-    extractor._image_writer = _ImageWriter()
+    extractor = WordExtractor(file_path=__file__, image_writer=_ImageWriter())
 
     ext_image_id = "ext-image"
     int_embed_id = "int-embed"
@@ -796,7 +795,7 @@ def test_parse_cell_paragraph_hyperlink_in_table_cell_http() -> None:
     try:
         reopened = Document(tmp_path)
         para = reopened.tables[0].cell(0, 0).paragraphs[0]
-        extractor = object.__new__(WordExtractor)
+        extractor = WordExtractor(file_path=__file__)
         out = extractor._parse_cell_paragraph(para, {})
         assert out == "[Dify](https://dify.ai)"
     finally:
@@ -835,7 +834,7 @@ def test_parse_cell_paragraph_hyperlink_in_table_cell_mailto() -> None:
     try:
         reopened = Document(tmp_path)
         para = reopened.tables[0].cell(0, 0).paragraphs[0]
-        extractor = object.__new__(WordExtractor)
+        extractor = WordExtractor(file_path=__file__)
         out = extractor._parse_cell_paragraph(para, {})
         assert out == "[john@test.com](mailto:john@test.com)"
     finally:
