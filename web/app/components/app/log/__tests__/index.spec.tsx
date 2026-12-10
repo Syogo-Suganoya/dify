@@ -125,6 +125,33 @@ describe('Logs', () => {
     expect(getChatConversations.mock.calls.at(-1)?.[0].query.page).toBe(2)
   })
 
+  it('starts again from the first page when the page size changes', async () => {
+    const user = userEvent.setup()
+    getChatConversations.mockResolvedValue({
+      total: APP_PAGE_LIMIT * 5,
+      data: [],
+      page: 3,
+      limit: APP_PAGE_LIMIT,
+      has_more: true,
+    })
+
+    const { onUrlUpdate } = render(
+      <Logs appDetail={createAppDetailFixture({ id: 'app-page-size', mode: 'chat' })} />,
+      '?page=3',
+    )
+    expect(getChatConversations.mock.calls.at(-1)?.[0].query.page).toBe(3)
+
+    await user.click(await screen.findByRole('radio', { name: '50' }))
+
+    await waitFor(() =>
+      expect(getChatConversations.mock.calls.at(-1)?.[0].query).toMatchObject({
+        page: 1,
+        limit: 50,
+      }),
+    )
+    expect(onUrlUpdate.mock.calls.at(-1)?.[0].searchParams.has('page')).toBe(false)
+  })
+
   it('keeps a typed Chatflow search focused and requests the first page once the keyword settles', async () => {
     const { onUrlUpdate } = render(
       <Logs appDetail={createAppDetailFixture({ id: 'chatflow-search', mode: 'advanced-chat' })} />,
