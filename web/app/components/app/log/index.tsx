@@ -146,6 +146,12 @@ const Logs = ({ appDetail }: ILogsProps) => {
     })
   }
 
+  // A page number from the old page size can point past the new last page, so start again from page 1.
+  const handleLimitChange = (nextLimit: number) => {
+    setLimit(nextLimit)
+    if (pageParamRef.current !== null) void setPageParam(null)
+  }
+
   if (!ready) return null
 
   return (
@@ -205,7 +211,11 @@ const Logs = ({ appDetail }: ILogsProps) => {
                 <PaginationNext />
               </PaginationNavigation>
               <PaginationPageList />
-              <PaginationPageSize value={limit} options={[10, 25, 50]} onValueChange={setLimit} />
+              <PaginationPageSize
+                value={limit}
+                options={[10, 25, 50]}
+                onValueChange={handleLimitChange}
+              />
             </PaginationContent>
           </Pagination>
         ) : null}

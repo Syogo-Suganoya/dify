@@ -116,6 +116,12 @@ const Logs = ({ appDetail }: ILogsProps) => {
     setQueryParams(next)
   }
 
+  // A page number from the old page size can point past the new last page, so start again from page 1.
+  function handleLimitChange(nextLimit: number) {
+    setCurrPage(0)
+    setLimit(nextLimit)
+  }
+
   return (
     <div className="flex h-full flex-col">
       <PageTitle
@@ -177,7 +183,11 @@ const Logs = ({ appDetail }: ILogsProps) => {
                 <PaginationNext />
               </PaginationNavigation>
               <PaginationPageList />
-              <PaginationPageSize value={limit} options={[10, 25, 50]} onValueChange={setLimit} />
+              <PaginationPageSize
+                value={limit}
+                options={[10, 25, 50]}
+                onValueChange={handleLimitChange}
+              />
             </PaginationContent>
           </Pagination>
         ) : null}

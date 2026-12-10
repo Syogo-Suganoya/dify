@@ -333,6 +333,24 @@ describe('Logs Container', () => {
       await waitFor(() => expect(getMockCallParams()?.params?.page).toBe(2))
     })
 
+    it('starts again from the first page when the page size changes', async () => {
+      const user = userEvent.setup()
+      const logs = Array.from({ length: APP_PAGE_LIMIT }, (_, i) =>
+        createMockWorkflowLog({ id: `log-${i}` }),
+      )
+      mockedUseWorkflowLogs.mockResolvedValue(createMockLogsResponse(logs, APP_PAGE_LIMIT * 5))
+
+      renderWithQueryClient(<Logs {...defaultProps} />)
+
+      await screen.findByRole('table')
+      await user.click(screen.getByRole('button', { name: 'common.pagination.next' }))
+      await waitFor(() => expect(getMockCallParams()?.params?.page).toBe(2))
+
+      await user.click(screen.getByRole('radio', { name: '50' }))
+
+      await waitFor(() => expect(getMockCallParams()?.params).toMatchObject({ page: 1, limit: 50 }))
+    })
+
     it('keeps page 1 workflow logs visible with aria-busy while page 2 request is pending', async () => {
       const user = userEvent.setup()
       const page1Logs = [
