@@ -85,6 +85,52 @@ def test_render_markdown_body_supports_table_syntax() -> None:
     assert "style=" not in rendered
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("if a<b then c", "if a&lt;b then c"),
+        ("if a<b then <b>c</b>", "if a&lt;b then c"),
+        ("1 < 2 & 3 > 2", "1 &lt; 2 &amp; 3 &gt; 2"),
+        ("<script>alert(1)</script>after", "alert(1)after"),
+        ("<!-- hidden -->after", "after"),
+    ],
+)
+def test_sanitizing_keeps_plain_text_after_an_unclosed_tag(text: str, expected: str) -> None:
+    assert EmailDeliveryConfig.render_markdown_body(text) == f"<p>{expected}</p>"
+    assert EmailDeliveryConfig.sanitize_subject(text) == expected
+
+
+def test_render_markdown_body_does_not_rebuild_nested_script_tags() -> None:
+    rendered = EmailDeliveryConfig.render_markdown_body("<scr<script>ipt>alert(1)</scr</script>ipt>")
+
+    assert "<script" not in rendered
+    assert "</script" not in rendered
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["java&#x0a;script:alert(1)", "&#x6a;avascript:alert(1)", "vbscript:x", "data:text/html,x", "ftp://example.com"],
+)
+def test_render_markdown_body_drops_disallowed_link_schemes(url: str) -> None:
+    assert "href=" not in EmailDeliveryConfig.render_markdown_body(f"[link]({url})")
+
+
+@pytest.mark.parametrize("url", ["https://example.com/?a=1", "http://example.com", "mailto:user@example.com"])
+def test_render_markdown_body_keeps_allowed_links_without_extra_attributes(url: str) -> None:
+    rendered = EmailDeliveryConfig.render_markdown_body(f'[link]({url} "Title")')
+
+    assert rendered == f'<p><a href="{url}" title="Title">link</a></p>'
+
+
+@pytest.mark.parametrize("subject", ["&copy; 2026", "A &amp; B", "&#60;b&#62;", "&amp;copy;"])
+def test_sanitize_subject_keeps_entities_as_written(subject: str) -> None:
+    assert EmailDeliveryConfig.sanitize_subject(subject) == subject
+
+
+def test_sanitize_subject_turns_no_break_spaces_into_spaces() -> None:
+    assert EmailDeliveryConfig.sanitize_subject("Due\u00a0 today") == "Due today"
+
+
 def test_sanitize_subject_removes_crlf() -> None:
     sanitized = EmailDeliveryConfig.sanitize_subject("Notice\r\nBCC:attacker@example.com")
 

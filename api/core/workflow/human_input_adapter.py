@@ -10,12 +10,13 @@ payload to Graphon so Graphon-owned models only see current contracts.
 from __future__ import annotations
 
 import enum
+import re
 import uuid
 from collections.abc import Mapping, Sequence
 from typing import Annotated, Any, ClassVar, Literal, override
 
-import bleach
 import markdown
+import nh3
 from markdown.extensions.tables import TableExtension
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, TypeAdapter
 
@@ -109,7 +110,7 @@ class InstantMessageRecipients(BaseModel):
 
 class EmailDeliveryConfig(BaseModel):
     URL_PLACEHOLDER: ClassVar[str] = "{{#url#}}"
-    _ALLOWED_HTML_TAGS: ClassVar[list[str]] = [
+    _ALLOWED_HTML_TAGS: ClassVar[set[str]] = {
         "a",
         "br",
         "code",
@@ -132,13 +133,20 @@ class EmailDeliveryConfig(BaseModel):
         "thead",
         "tr",
         "ul",
-    ]
-    _ALLOWED_HTML_ATTRIBUTES: ClassVar[dict[str, list[str]]] = {
-        "a": ["href", "title"],
-        "td": ["align"],
-        "th": ["align"],
     }
-    _ALLOWED_PROTOCOLS: ClassVar[set[str]] = set(bleach.sanitizer.ALLOWED_PROTOCOLS) | {"mailto"}
+    _ALLOWED_HTML_ATTRIBUTES: ClassVar[dict[str, set[str]]] = {
+        # Replace nh3's default attributes for every tag.
+        "*": set(),
+        "a": {"href", "title"},
+        "td": {"align"},
+        "th": {"align"},
+    }
+    _ALLOWED_PROTOCOLS: ClassVar[set[str]] = {"http", "https", "mailto"}
+    # A "<" with no closing ">" before the next tag.
+    _UNCLOSED_TAG_START: ClassVar[re.Pattern[str]] = re.compile(r"<(?![^<>]*>)")
+    _ESCAPED_ENTITY: ClassVar[re.Pattern[str]] = re.compile(
+        r"&amp;(?=(?:#\d+|#[xX][0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]*);)"
+    )
 
     recipients: EmailRecipients
     subject: str
@@ -166,25 +174,37 @@ class EmailDeliveryConfig(BaseModel):
         return convert_template(variable_pool, templated_body).text
 
     @classmethod
+    def _strip_html_tags(cls, text: str) -> str:
+        """Remove every tag but keep the text as written, including ``a<b`` and ``&copy;``.
+
+        An HTML parser drops everything after an unclosed tag and decodes entities, so
+        escape both before parsing and restore the author's entities afterwards.
+        """
+        escaped = cls._UNCLOSED_TAG_START.sub("&lt;", text.replace("&", "&amp;"))
+        stripped = nh3.clean(escaped, tags=set(), clean_content_tags=set())
+        return cls._ESCAPED_ENTITY.sub("&", stripped)
+
+    @classmethod
     def render_markdown_body(cls, body: str) -> str:
-        stripped_body = bleach.clean(body, tags=[], attributes={}, strip=True)
+        stripped_body = cls._strip_html_tags(body)
         rendered = markdown.markdown(
             stripped_body,
             extensions=[TableExtension(use_align_attribute=True)],
             output_format="html",
         )
-        return bleach.clean(
+        return nh3.clean(
             rendered,
             tags=cls._ALLOWED_HTML_TAGS,
+            clean_content_tags=set(),
             attributes=cls._ALLOWED_HTML_ATTRIBUTES,
-            protocols=cls._ALLOWED_PROTOCOLS,
-            strip=True,
+            url_schemes=cls._ALLOWED_PROTOCOLS,
+            link_rel=None,
         )
 
-    @staticmethod
-    def sanitize_subject(subject: str) -> str:
-        sanitized = subject.replace("\r", " ").replace("\n", " ")
-        sanitized = bleach.clean(sanitized, tags=[], strip=True)
+    @classmethod
+    def sanitize_subject(cls, subject: str) -> str:
+        # Collapse whitespace first: nh3 writes a no-break space as "&nbsp;".
+        sanitized = cls._strip_html_tags(" ".join(subject.split()))
         return " ".join(sanitized.split())
 
 
