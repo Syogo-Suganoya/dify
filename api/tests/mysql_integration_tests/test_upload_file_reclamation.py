@@ -1,10 +1,14 @@
 """MySQL locking regressions for shared UploadFile reclamation."""
 
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
+from queue import Queue
 from threading import Event, current_thread
+from time import monotonic, sleep
 from uuid import uuid4
 
-from sqlalchemy import delete, event, select
+import pytest
+from sqlalchemy import delete, event, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -12,7 +16,7 @@ from core.rag.docstore.dataset_docstore import DatasetDocumentStore
 from core.rag.models.document import AttachmentDocument
 from enums.creator import CreatorUserRole
 from graphon.file import FileTransferMethod, FileType
-from models.dataset import SegmentAttachmentBinding
+from models.dataset import DocumentSegment, SegmentAttachmentBinding
 from models.model import App, IconType, MessageFile, UploadFile
 from repositories.app.console_repository import ConsoleAppRepository
 from repositories.app.upload_file_references import get_referenced_upload_file_ids as get_app_file_references
@@ -25,6 +29,9 @@ from repositories.file.upload_file_repository import (
 from repositories.knowledge.upload_file_references import (
     get_referenced_upload_file_ids as get_knowledge_file_references,
 )
+from services.entities.upload_file import UploadFileReferenceCandidate
+from services.knowledge.retrieval.attachments import authorize_retrieval_records
+from services.knowledge.retrieval.records import RetrievalSegments
 from tests.helpers.unit.model_factories import make_app, make_dataset, make_upload_file
 
 
@@ -313,3 +320,120 @@ def test_dataset_docstore_attachment_writer_fence_serializes_reclamation(mysql_s
         with sessions.begin() as cleanup:
             cleanup.execute(delete(SegmentAttachmentBinding).where(SegmentAttachmentBinding.attachment_id == upload.id))
             cleanup.execute(delete(UploadFile).where(UploadFile.id == upload.id))
+
+
+def _reference_files(session: Session, tenant_id: str, file_ids: Sequence[str]) -> None:
+    lock_and_validate_owned_upload_files_in_session(
+        session, tenant_id=tenant_id, upload_file_ids=(), optional_ids=file_ids
+    )
+
+
+def _authorize_retrieved_files(session: Session, tenant_id: str, file_ids: Sequence[str]) -> None:
+    segment = DocumentSegment(
+        tenant_id=tenant_id,
+        dataset_id=str(uuid4()),
+        document_id=str(uuid4()),
+        position=1,
+        content="image",
+        word_count=1,
+        tokens=1,
+        created_by=str(uuid4()),
+    )
+    authorize_retrieval_records(
+        [RetrievalSegments(segment=segment)],
+        matched_attachment_ids={segment.id: frozenset(file_ids)},
+        tenant_id=tenant_id,
+        dataset_ids=(segment.dataset_id,),
+        session=session,
+    )
+
+
+def _reclaim_files(session: Session, tenant_id: str, file_ids: Sequence[str]) -> None:
+    UploadFileRepository(session_factory=sessionmaker(bind=session.get_bind())).lock_reclamation_candidates_in_session(
+        session, tenant_id=tenant_id, file_ids=file_ids
+    )
+
+
+def _wait_for_row_lock(session: Session, connection_id: int) -> None:
+    """Return once InnoDB reports that the connection is blocked on a row lock."""
+    deadline = monotonic() + 10
+    while monotonic() < deadline:
+        # information_schema.innodb_trx is cached and stays stale while it is polled.
+        waiting = session.scalar(
+            text(
+                "SELECT COUNT(*) FROM performance_schema.data_locks l "
+                "JOIN performance_schema.threads t ON t.THREAD_ID = l.THREAD_ID "
+                "WHERE t.PROCESSLIST_ID = :id AND l.LOCK_STATUS = 'WAITING'"
+            ),
+            {"id": connection_id},
+        )
+        if waiting:
+            return
+        sleep(0.05)
+    raise AssertionError("The reader never waited for the reclaimed file")
+
+
+@pytest.mark.parametrize("lock_files", [_reference_files, _authorize_retrieved_files, _reclaim_files])
+def test_reclamation_does_not_deadlock_with_a_multi_file_reader(
+    mysql_session: Session, lock_files: Callable[[Session, str, Sequence[str]], None]
+) -> None:
+    """Both sides must lock a file through the same index, whatever plan InnoDB prefers."""
+
+    engine = mysql_session.get_bind()
+    assert isinstance(engine, Engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    tenant_id = str(uuid4())
+    reclaimed, retained = (
+        make_upload_file(
+            file_id=str(uuid4()), tenant_id=tenant_id, key=f"reclamation/{uuid4()}.txt", created_by=str(uuid4())
+        )
+        for _ in range(2)
+    )
+    other_tenant_id = str(uuid4())
+    with sessions.begin() as session:
+        session.add_all([reclaimed, retained])
+        session.add_all(
+            make_upload_file(
+                file_id=str(uuid4()), tenant_id=other_tenant_id, key=f"other/{uuid4()}.txt", created_by=str(uuid4())
+            )
+            for _ in range(200)
+        )
+    with engine.connect() as connection:
+        connection.execute(text("ANALYZE TABLE upload_files")).all()
+
+    # With current statistics, looking up more ids than the workspace owns makes the
+    # owner index the cheaper plan unless the query pins the primary key.
+    requested_ids = (reclaimed.id, retained.id, *(str(uuid4()) for _ in range(20)))
+    connection_ids: Queue[int] = Queue()
+    readers: list[Future[None]] = []
+
+    def read_files() -> None:
+        with sessions.begin() as session:
+            connection_ids.put(session.scalars(text("SELECT CONNECTION_ID()")).one())
+            lock_files(session, tenant_id, requested_ids)
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+
+        def start_reader_before_deletion(
+            session: Session, *, tenant_id: str, candidates: Sequence[UploadFileReferenceCandidate]
+        ) -> set[str]:
+            # The reclaimer holds its row lock here and deletes the row next.
+            readers.append(executor.submit(read_files))
+            _wait_for_row_lock(session, connection_ids.get(timeout=10))
+            return set()
+
+        try:
+            deleted = SQLAlchemyUploadFileReclaimer(
+                session_factory=sessions,
+                files=UploadFileRepository(session_factory=sessions),
+                reference_queries=(start_reader_before_deletion,),
+            ).delete_unreferenced_files(tenant_id=tenant_id, file_ids=(reclaimed.id,), delete_blob=lambda _key: None)
+            readers[0].result(timeout=10)
+
+            assert deleted == (reclaimed.id,)
+            with sessions() as session:
+                remaining = session.scalars(select(UploadFile.id).where(UploadFile.tenant_id == tenant_id)).all()
+            assert remaining == [retained.id]
+        finally:
+            with sessions.begin() as cleanup:
+                cleanup.execute(delete(UploadFile).where(UploadFile.tenant_id.in_((tenant_id, other_tenant_id))))

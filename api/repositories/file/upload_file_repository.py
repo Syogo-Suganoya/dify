@@ -14,6 +14,11 @@ from services.entities.upload_file import UploadFileRecord
 from services.errors.file import UploadFileReferenceNotFoundError
 from services.file_reference_parser import TextFileReferenceId, TextLinkedUploadFileId, added_trusted_upload_file_ids
 
+# InnoDB locks rows in the order of the index it scans. Locking an UploadFile through
+# the owner index while reclamation holds the primary key and deletes the row deadlocks,
+# so every locking read must reach these rows through the primary key on MySQL.
+UPLOAD_FILE_LOCK_INDEX_HINT = "FORCE INDEX (PRIMARY)"
+
 
 def _to_upload_file_record(file: UploadFile) -> UploadFileRecord:
     return UploadFileRecord(
@@ -90,6 +95,7 @@ def lock_and_validate_owned_upload_files_in_session(
     files = session.scalars(
         select(UploadFile)
         .where(UploadFile.tenant_id == tenant_id, UploadFile.id.in_(ids))
+        .with_hint(UploadFile, UPLOAD_FILE_LOCK_INDEX_HINT, "mysql")
         .order_by(UploadFile.id)
         .with_for_update(read=True)
         .execution_options(populate_existing=True)
@@ -214,6 +220,7 @@ class UploadFileRepository:
             session.scalars(
                 select(UploadFile)
                 .where(UploadFile.tenant_id == tenant_id, UploadFile.id.in_(ids))
+                .with_hint(UploadFile, UPLOAD_FILE_LOCK_INDEX_HINT, "mysql")
                 .order_by(UploadFile.id)
                 .with_for_update()
                 .execution_options(populate_existing=True)
