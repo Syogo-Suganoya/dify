@@ -12,6 +12,7 @@ from core.rag.models.document import Document as RetrievalDocument
 from models.dataset import Dataset, DocumentSegment, SegmentAttachmentBinding
 from models.dataset import Document as DatasetDocument
 from models.model import UploadFile
+from repositories.file.upload_file_repository import UPLOAD_FILE_LOCK_INDEX_HINT
 from services.knowledge.retrieval.records import RetrievalSegments
 
 _SOURCE_DATASET_METADATA_KEY = "_retrieval_source_dataset_id"
@@ -244,6 +245,7 @@ def authorize_retrieval_records(
         session.scalars(
             select(UploadFile)
             .where(UploadFile.tenant_id == tenant_id, UploadFile.id.in_(upload_ids))
+            .with_hint(UploadFile, UPLOAD_FILE_LOCK_INDEX_HINT, "mysql")
             .order_by(UploadFile.tenant_id, UploadFile.id)
             .with_for_update(read=True)
             .execution_options(populate_existing=True)
