@@ -112,7 +112,7 @@ jobs:
 
       # hoverkraft-tech/compose-action@v2.6.0 only waits for `docker compose up -d`
       # to return (container processes started); it does not wait on healthcheck
-      # status. mysql:8.0's first-time init takes 15-30s, so without an explicit
+      # status. MySQL's first-time init takes 15-30s, so without an explicit
       # wait the migration runs while InnoDB is still initialising and gets
       # killed with "Lost connection during query". Poll a real SELECT until it
       # succeeds.
@@ -120,7 +120,7 @@ jobs:
         run: |
           set +e
           for i in $(seq 1 60); do
-            if docker run --rm --network host mysql:8.0 \
+            if docker run --rm --network host mysql:8.4 \
                 mysql -h 127.0.0.1 -P 3306 -uroot -pdifyai123456 \
                 -e 'SELECT 1' >/dev/null 2>&1; then
               echo "MySQL ready after ${i}s"

@@ -59,7 +59,7 @@ jobs:
         run: |
           set +e
           for i in $(seq 1 60); do
-            if docker run --rm --network host mysql:8.0 \
+            if docker run --rm --network host mysql:8.4 \
                 mysql -h 127.0.0.1 -P 3306 -uroot -pdifyai123456 \
                 -e 'SELECT 1' >/dev/null 2>&1; then
               echo "MySQL ready after ${i}s"
