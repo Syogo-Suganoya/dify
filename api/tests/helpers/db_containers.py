@@ -19,7 +19,7 @@ from testcontainers.mysql import MySqlContainer
 from testcontainers.postgres import PostgresContainer
 
 DEFAULT_POSTGRES_TEST_IMAGE = "postgres:15-alpine"
-DEFAULT_MYSQL_TEST_IMAGE = "mysql:8.0"
+DEFAULT_MYSQL_TEST_IMAGE = "mysql:8.4"
 DEFAULT_PGDATA_PATH = "/var/lib/postgresql/data/pgdata"
 
 TEST_DB_TYPE_ENV = "TEST_DB_TYPE"

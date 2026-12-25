@@ -261,6 +261,12 @@ MySQL profile starts the database; it does not replace the PostgreSQL connection
 defaults. Set `DB_PASSWORD` to the same value used to initialize the MySQL server.
 Changing these settings on an existing PostgreSQL deployment does not migrate its data.
 
+Bundled MySQL runs version 8.4 LTS. When an existing 8.0 deployment first starts with
+the new image, MySQL upgrades the data directory in place and cannot return to 8.0.
+Stop the stack and back up the MySQL data directory (`./volumes/mysql/data` by default)
+before upgrading. MySQL 8.4 also disables the `mysql_native_password` plugin by default,
+so move any custom database users to `caching_sha2_password` first.
+
 ### Configure sandbox credentials
 
 Set `DIFY_AGENT_LOCAL_SANDBOX_AUTH_TOKEN` only in root `.env`, using the secret
