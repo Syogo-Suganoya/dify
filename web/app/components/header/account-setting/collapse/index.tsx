@@ -10,6 +10,7 @@ type ICollapse<T extends IItem> = {
   items: T[]
   renderItem: (item: T) => React.ReactNode
   onSelect?: (item: T) => void
+  footer?: React.ReactNode
   wrapperClassName?: string
 }
 const Collapse = <T extends IItem>({
@@ -17,6 +18,7 @@ const Collapse = <T extends IItem>({
   items,
   renderItem,
   onSelect,
+  footer,
   wrapperClassName,
 }: ICollapse<T>) => {
   const [open, setOpen] = useState(false)
@@ -51,6 +53,7 @@ const Collapse = <T extends IItem>({
               {renderItem(item)}
             </button>
           ))}
+          {footer}
         </div>
       )}
     </div>

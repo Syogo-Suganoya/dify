@@ -1,7 +1,7 @@
 import type { AppPartial } from '@dify/contracts/api/console/apps/types.gen'
 import type { IItem } from '@/app/components/header/account-setting/collapse'
 import { Button } from '@langgenius/dify-ui/button'
-import { useQuery, useSuspenseQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery, useSuspenseQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import AppIcon from '@/app/components/base/app-icon'
@@ -29,18 +29,21 @@ type AccountAppItem = AppPartial & IItem
 export default function AccountPage() {
   const { t } = useTranslation(['common', 'accountSettings'])
   const { data: systemFeatures } = useSuspenseQuery(systemFeaturesQueryOptions())
-  const { data: appList } = useQuery(
-    consoleQuery.apps.get.queryOptions({
-      input: {
+  const appsQuery = useInfiniteQuery(
+    consoleQuery.apps.get.infiniteOptions({
+      input: (page) => ({
         query: {
-          page: 1,
+          page: Number(page),
           limit: 100,
           name: '',
         },
-      },
+      }),
+      getNextPageParam: (lastPage) => (lastPage.has_more ? lastPage.page + 1 : undefined),
+      initialPageParam: 1,
     }),
   )
-  const apps = appList?.data || []
+  const apps = appsQuery.data?.pages.flatMap((page) => page.data) ?? []
+  const appTotal = appsQuery.data?.pages.at(-1)?.total ?? 0
   const { data: userProfileResp } = useSuspenseQuery(userProfileQueryOptions())
   const userProfile = userProfileResp.profile
   const { data: enableEducationPlan } = useQuery(
@@ -148,9 +151,25 @@ export default function AccountPage() {
         </div>
         {!!apps.length && (
           <Collapse
-            title={`${t(($) => $['account.showAppLength'], { ns: 'accountSettings', length: apps.length })}`}
+            title={`${t(($) => $['account.showAppLength'], { ns: 'accountSettings', length: appTotal })}`}
             items={apps.map((app) => ({ ...app, key: app.id, name: app.name }))}
             renderItem={renderAppItem}
+            footer={
+              appsQuery.hasNextPage && (
+                <div className="flex justify-center p-2">
+                  <Button
+                    size="sm"
+                    variant="tertiary"
+                    loading={appsQuery.isFetchingNextPage}
+                    onClick={() => void appsQuery.fetchNextPage()}
+                  >
+                    {appsQuery.isFetchNextPageError
+                      ? t(($) => $['personalAccessToken.loadMoreRetry'], { ns: 'accountSettings' })
+                      : t(($) => $['resourceAccessToken.loadMore'], { ns: 'accountSettings' })}
+                  </Button>
+                </div>
+              )
+            }
             wrapperClassName="mt-2"
           />
         )}

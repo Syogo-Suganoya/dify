@@ -69,10 +69,12 @@ const renderPage = ({
     workspaces: [],
   })
   queryClient.setQueryData(
-    consoleQuery.apps.get.queryOptions({
-      input: { query: { page: 1, limit: 100, name: '' } },
+    consoleQuery.apps.get.infiniteOptions({
+      input: (page) => ({ query: { page: Number(page), limit: 100, name: '' } }),
+      getNextPageParam: () => undefined,
+      initialPageParam: 1,
     }).queryKey,
-    { data: [], has_more: false, limit: 100, page: 1, total: 0 },
+    { pages: [{ data: [], has_more: false, limit: 100, page: 1, total: 0 }], pageParams: [1] },
   )
 
   renderWithConsoleQuery(
